@@ -160,6 +160,19 @@ defmodule Volt.Test.BrowserRunnerTest do
              Volt.Test.BrowserRunner.run_test(file, 1, config: config)
   end
 
+  test "a browser test that never settles fails at the run's timeout", %{tmp_dir: tmp_dir} do
+    file =
+      write!(tmp_dir, "hang.browser.test.ts", ~TS"""
+      import { test } from 'volt:test'
+
+      test('hangs', () => new Promise(() => {}))
+      """)
+
+    config = Volt.Test.Config.read(browser: true, root: tmp_dir, timeout: 1_000)
+
+    assert {:error, :timeout} = Volt.Test.BrowserRunner.run_test(file, 1, config: config)
+  end
+
   defp write!(root, path, contents) do
     path = Path.join(root, path)
     File.mkdir_p!(Path.dirname(path))
