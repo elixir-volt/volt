@@ -9,9 +9,8 @@ defmodule Volt.Builder.Output do
         %Volt.Builder.Compiled{
           scripts: js_files,
           styles: css_parts,
-          assets: assets,
-          package_manifests: package_manifests
-        },
+          assets: assets
+        } = compiled,
         files,
         build_ctx
       ) do
@@ -31,7 +30,7 @@ defmodule Volt.Builder.Output do
       |> Keyword.put(:entry, entry_label)
       |> put_external_imports(Rewriter.preserved_external_imports(js_files, ctx))
 
-    case bundle_js_files(js_files ++ package_manifests, bundle_opts) do
+    case bundle_js_files(js_files ++ compiled.package_manifests, bundle_opts) do
       {:ok, bundle_result} ->
         {js_code, js_sourcemap} = extract_bundle_result(bundle_result)
         js_code = Rewriter.inject_external_preamble(js_code, js_files, ctx)
@@ -83,10 +82,8 @@ defmodule Volt.Builder.Output do
         %Volt.Builder.Compiled{
           scripts: js_files,
           styles: css_parts,
-          assets: assets,
-          artifacts: asset_artifacts,
-          package_manifests: package_manifests
-        },
+          assets: assets
+        } = compiled,
         build_ctx
       ) do
     %{
@@ -106,7 +103,7 @@ defmodule Volt.Builder.Output do
       |> Keyword.put(:entry, entry_label)
       |> put_external_imports(Rewriter.preserved_external_imports(js_files, ctx))
 
-    case bundle_js_files(js_files ++ package_manifests, bundle_opts) do
+    case bundle_js_files(js_files ++ compiled.package_manifests, bundle_opts) do
       {:ok, bundle_result} ->
         {js_code, js_sourcemap} = extract_bundle_result(bundle_result)
         js_code = Rewriter.inject_external_preamble(js_code, js_files, ctx)
@@ -129,7 +126,7 @@ defmodule Volt.Builder.Output do
         with {:ok, css_result, css_plan} <-
                Writer.prepare_css(css_parts, outdir, name, hash, css_opts),
              {:ok, plan} <-
-               Volt.Builder.Plan.new(js_artifacts ++ css_plan.artifacts ++ asset_artifacts) do
+               Volt.Builder.Plan.new(js_artifacts ++ css_plan.artifacts ++ compiled.artifacts) do
           manifest = Writer.build_manifest(name, js_filename, css_result, assets)
 
           {:ok,
@@ -164,10 +161,8 @@ defmodule Volt.Builder.Output do
         %Volt.Builder.Compiled{
           scripts: js_files,
           styles: css_parts,
-          assets: assets,
-          artifacts: asset_artifacts,
-          package_manifests: package_manifests
-        },
+          assets: assets
+        } = compiled,
         modules,
         path_labels,
         build_ctx
@@ -185,7 +180,7 @@ defmodule Volt.Builder.Output do
     bundle =
       OXC.Bundle.new(
         entries: shared_bundle_entries(entries, path_labels),
-        files: js_files ++ package_manifests,
+        files: js_files ++ compiled.package_manifests,
         format: Keyword.get(bundle_opts, :format, :esm),
         minify: Keyword.get(bundle_opts, :minify, false),
         sourcemap: Keyword.get(bundle_opts, :sourcemap, false),
@@ -243,7 +238,8 @@ defmodule Volt.Builder.Output do
 
       artifacts =
         Enum.flat_map(prepared_js, &elem(&1, 1)) ++
-          List.flatten(css_artifacts) ++ shared_assets(bundle_result.outputs) ++ asset_artifacts
+          List.flatten(css_artifacts) ++
+          shared_assets(bundle_result.outputs) ++ compiled.artifacts
 
       chunk_keys =
         Map.new(Enum.filter(bundle_result.outputs, &(&1.type in [:entry, :chunk])), fn output ->
@@ -403,10 +399,8 @@ defmodule Volt.Builder.Output do
         %Volt.Builder.Compiled{
           scripts: js_files,
           styles: css_parts,
-          assets: assets,
-          artifacts: asset_artifacts,
-          package_manifests: package_manifests
-        },
+          assets: assets
+        } = compiled,
         {modules, dep_map},
         build_ctx
       ) do
@@ -429,7 +423,7 @@ defmodule Volt.Builder.Output do
              graph.chunks,
              js_map,
              module_labels,
-             package_manifests,
+             compiled.package_manifests,
              bundle_opts,
              ctx,
              graph,
@@ -474,7 +468,7 @@ defmodule Volt.Builder.Output do
 
         artifacts =
           Enum.flat_map(prepared_js, &elem(&1, 1)) ++
-            List.flatten(css_artifacts) ++ asset_artifacts
+            List.flatten(css_artifacts) ++ compiled.artifacts
 
         entry_js = Enum.find(js_results, &(&1.type == :entry)) || hd(js_results)
         entry_css = css_results[entry_js.chunk_id]
