@@ -45,7 +45,7 @@ defmodule Volt.Test.BrowserRunner do
       Browser.with_page(browser(config), timeout, fn page ->
         with {:ok, module_url} <-
                Browser.module(path, Volt.Test.Shared.bundle_opts(path, config, opts)) do
-          evaluate(page, module_url, path, mode, test_id)
+          evaluate(page, module_url, path, mode, test_id, timeout)
         end
       end)
     end
@@ -55,14 +55,26 @@ defmodule Volt.Test.BrowserRunner do
   defp browser(%Config{}), do: :chromium
 
   # The page the run opens carries the test runtime, so it already has
-  # `__voltExecuteBrowserTest`.
-  defp evaluate(page, test_url, file, mode, test_id) do
-    page_evaluate(page, "payload => globalThis.__voltExecuteBrowserTest(payload)", %{
+  # `__voltExecuteBrowserTest`. Playwright's `evaluate` waits as long as the
+  # test's promise takes, so the run's timeout is applied here; the context
+  # closes after a timeout, which ends the test in the browser.
+  defp evaluate(page, test_url, file, mode, test_id, timeout) do
+    arg = %{
       "testUrl" => test_url,
       "file" => file,
       "mode" => Atom.to_string(mode),
       "testId" => test_id
-    })
+    }
+
+    task =
+      Task.async(fn ->
+        page_evaluate(page, "payload => globalThis.__voltExecuteBrowserTest(payload)", arg)
+      end)
+
+    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> result
+      nil -> {:error, :timeout}
+    end
   end
 
   # The playwright_ex dependency is only present in test environments, so its
