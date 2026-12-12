@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.24.0 - 2026-12-13
+
+### Breaking changes
+
+- Browser tests run on playwright_ex 1.65, whose API follows Playwright's own (`Playwright.Page`, `Playwright.BrowserContext`, …), instead of the 0.x `PlaywrightEx` API. Volt does not depend on it, so a project with browser tests now adds it under the `playwright` name and installs the driver and a browser with its Mix task ([#75](https://github.com/elixir-volt/volt/pull/75)):
+
+      {:playwright, "~> 1.65", hex: :playwright_ex, only: :test}
+
+      MIX_ENV=test mix playwright.install chromium
+
+  Replace `{:playwright_ex, ...}` in `mix.exs`; the npm `playwright` package is no longer needed.
+- Volt no longer looks for `node_modules/playwright/cli.js` or `playwright` on `PATH`. The driver comes from `config :playwright, :driver`; to keep using an npm-managed CLI, pass `config :volt, :test, playwright: [executable: "node_modules/playwright/cli.js"]`.
+
+### Fixed
+
+- Honour the `sideEffects` field of bundled packages when tree-shaking production builds. Packages are bundled from a virtual project without their `package.json`, so Rolldown kept every unused module that runs code at the top level, such as each icon of `lucide-react` or `iconoir-react` ([#74](https://github.com/elixir-volt/volt/pull/74)).
+- A browser test whose promise never settles fails with `{:error, :timeout}` at the run's `timeout:`. Playwright's `evaluate` takes no timeout, so the runner bounds it and closes the test's browser context.
+
 ## 0.23.0 - 2026-10-08
 
 ### Added
