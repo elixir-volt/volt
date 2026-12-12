@@ -305,7 +305,7 @@ test('updates the DOM', () => {
 Volt runs these tests through [playwright_ex](https://hexdocs.pm/playwright_ex). Add it to your test dependencies and install the driver and a browser:
 
 ```elixir
-{:playwright, "~> 1.65.0-rc.4", hex: :playwright_ex, only: :test}
+{:playwright, "~> 1.65", hex: :playwright_ex, only: :test}
 ```
 
 ```bash
