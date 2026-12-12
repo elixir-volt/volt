@@ -84,6 +84,7 @@ logic = [
   "Volt.Builder.Artifact",
   "Volt.Builder.CSS.Prepared",
   "Volt.Builder.Declarations",
+  "Volt.Builder.PackageManifests",
   "Volt.Builder.Plan",
   "Volt.Assets",
   "Volt.Assets.Query",

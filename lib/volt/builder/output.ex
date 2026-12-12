@@ -30,7 +30,7 @@ defmodule Volt.Builder.Output do
       |> Keyword.put(:entry, entry_label)
       |> put_external_imports(Rewriter.preserved_external_imports(js_files, ctx))
 
-    case bundle_js_files(js_files ++ compiled.package_manifests, bundle_opts) do
+    case bundle_js_files(js_files, compiled.package_manifests, bundle_opts) do
       {:ok, bundle_result} ->
         {js_code, js_sourcemap} = extract_bundle_result(bundle_result)
         js_code = Rewriter.inject_external_preamble(js_code, js_files, ctx)
@@ -103,7 +103,7 @@ defmodule Volt.Builder.Output do
       |> Keyword.put(:entry, entry_label)
       |> put_external_imports(Rewriter.preserved_external_imports(js_files, ctx))
 
-    case bundle_js_files(js_files ++ compiled.package_manifests, bundle_opts) do
+    case bundle_js_files(js_files, compiled.package_manifests, bundle_opts) do
       {:ok, bundle_result} ->
         {js_code, js_sourcemap} = extract_bundle_result(bundle_result)
         js_code = Rewriter.inject_external_preamble(js_code, js_files, ctx)
@@ -815,7 +815,7 @@ defmodule Volt.Builder.Output do
           |> put_external_imports(external)
           |> put_external_imports(Rewriter.preserved_external_imports(chunk_js, ctx))
 
-        case bundle_js_files(chunk_js ++ package_manifests, bundle_opts) do
+        case bundle_js_files(chunk_js, package_manifests, bundle_opts) do
           {:ok, result} ->
             {code, sourcemap} = extract_bundle_result(result)
             code = Rewriter.restore_dynamic_imports(code, dynamic_import_placeholder)
@@ -831,11 +831,15 @@ defmodule Volt.Builder.Output do
   defp extract_bundle_result(result) when is_binary(result), do: {result, nil}
   defp extract_bundle_result(%{code: code, sourcemap: sourcemap}), do: {code, sourcemap}
 
-  defp bundle_js_files(js_files, bundle_opts) do
-    case OXC.bundle(js_files, bundle_opts) do
+  # The package manifests are bundled beside the modules so Rolldown sees the
+  # `sideEffects` of their packages; see `Volt.Builder.PackageManifests`.
+  defp bundle_js_files(js_files, package_manifests, bundle_opts) do
+    files = js_files ++ package_manifests
+
+    case OXC.bundle(files, bundle_opts) do
       {:error, [%{message: "Rolldown did not produce a source map"}]} = error ->
         if Keyword.get(bundle_opts, :sourcemap) do
-          OXC.bundle(js_files, Keyword.put(bundle_opts, :sourcemap, false))
+          OXC.bundle(files, Keyword.put(bundle_opts, :sourcemap, false))
         else
           error
         end
