@@ -770,6 +770,126 @@ defmodule Volt.JS.VendorTest do
     )
   end
 
+  describe "packages that ship Svelte components" do
+    setup do
+      package = Path.join(@node_modules, "fake-svelte-ui")
+      File.mkdir_p!(package)
+
+      File.write!(
+        Path.join(package, "package.json"),
+        :json.encode(%{
+          "name" => "fake-svelte-ui",
+          "type" => "module",
+          "exports" => %{"." => %{"svelte" => "./index.js", "default" => "./index.js"}}
+        })
+      )
+
+      File.write!(
+        Path.join(package, "index.js"),
+        "export { default as Button } from './Button.svelte';\n"
+      )
+
+      File.write!(Path.join(package, "Button.svelte"), """
+      <script>
+        import { onMount } from 'svelte'
+        let { label } = $props()
+        onMount(() => {})
+      </script>
+      <button class="fake-button">{label}</button>
+      <style>.fake-button { color: rebeccapurple }</style>
+      """)
+
+      File.write!(Path.join(@fixture_dir, "src/app.ts"), """
+      import { mount } from 'svelte'
+      import { Button } from 'fake-svelte-ui'
+      mount(Button, { target: document.body, props: { label: 'hi' } })
+      """)
+
+      :ok
+    end
+
+    test "compiles the components and shares one Svelte runtime with the app" do
+      assert {:ok, vendor_map} =
+               Volt.JS.Vendor.prebundle(
+                 root: Path.join(@fixture_dir, "src"),
+                 node_modules: @node_modules
+               )
+
+      ui = File.read!(vendor_map["fake-svelte-ui"])
+      svelte = File.read!(vendor_map["svelte"])
+
+      refute ui =~ "<script>"
+      assert ui =~ "fake-button"
+      assert ui =~ ~s["data-volt-id", "fake-svelte-ui/Button.svelte"]
+      assert ui =~ "rebeccapurple"
+
+      # Both import the runtime from one shared chunk instead of each carrying it.
+      [runtime_chunk] = Regex.run(~r{\./chunks/[\w-]+\.js}, svelte)
+      assert ui =~ runtime_chunk
+      assert byte_size(ui) < 10_000
+    end
+
+    test "compiles components of a package found through resolve_dirs" do
+      package = Path.join(@deps_dir, "fake_hex_svelte")
+      File.mkdir_p!(Path.join(package, "assets"))
+
+      File.write!(
+        Path.join(package, "package.json"),
+        :json.encode(%{
+          "name" => "fake_hex_svelte",
+          "type" => "module",
+          "main" => "assets/index.js"
+        })
+      )
+
+      File.write!(
+        Path.join(package, "assets/index.js"),
+        "export { default as Root } from './Root.svelte';\n"
+      )
+
+      File.write!(Path.join(package, "assets/Root.svelte"), "<p class=\"fake-root\">root</p>\n")
+
+      File.write!(Path.join(@fixture_dir, "src/app.ts"), """
+      import { mount } from 'svelte'
+      import { Root } from 'fake_hex_svelte'
+      mount(Root, { target: document.body })
+      """)
+
+      assert {:ok, vendor_map} =
+               Volt.JS.Vendor.prebundle(
+                 root: Path.join(@fixture_dir, "src"),
+                 node_modules: @node_modules,
+                 resolve_dirs: [@deps_dir]
+               )
+
+      root = File.read!(vendor_map["fake_hex_svelte"])
+      assert root =~ "fake-root"
+      assert root =~ "function Root"
+      [runtime_chunk] = Regex.run(~r{\./chunks/[\w-]+\.js}, File.read!(vendor_map["svelte"]))
+      assert root =~ runtime_chunk
+    end
+
+    test "bundles a component of the package on demand in the same way" do
+      opts = [plugins: [], node_modules: @node_modules]
+
+      assert {:ok, _vendor_map} =
+               Volt.JS.Vendor.prebundle(
+                 root: Path.join(@fixture_dir, "src"),
+                 node_modules: @node_modules
+               )
+
+      assert {:ok, code} =
+               Volt.JS.Vendor.bundle_on_demand(
+                 "fake-svelte-ui/Button.svelte",
+                 @node_modules,
+                 opts
+               )
+
+      refute code =~ "<script>"
+      assert code =~ "fake-button"
+    end
+  end
+
   describe "vendor_url/1" do
     test "adds a stable browser hash when options are provided" do
       url = Volt.JS.Vendor.vendor_url("vue", node_modules: @node_modules, plugins: [])

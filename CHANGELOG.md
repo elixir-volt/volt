@@ -6,6 +6,10 @@
 
 - `Volt.Builder.compile_graph/2` collects and compiles the module graph of several entries in memory, as the build does, and returns it as virtual files for `OXC.Bundle`.
 
+### Fixed
+
+- The dev server serves packages that ship uncompiled `.svelte` files, as Svelte component libraries do. When a plugin resolves one of the packages itself, as Svelte's does for its runtime, the dev pre-bundle is built from Volt's module graph, as `mix volt.build` builds it: package components are compiled, their CSS is added to the page, and they share one copy of the runtime with the application. Previously the package failed to pre-bundle and the browser got a 404.
+
 ## 0.24.0 - 2026-12-13
 
 ### Breaking changes

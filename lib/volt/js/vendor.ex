@@ -12,6 +12,15 @@ defmodule Volt.JS.Vendor do
 
   Bundled files are cached on disk in `_build/volt/vendor/`.
 
+  When a plugin resolves one of the packages itself, as the Svelte plugin does
+  for its runtime, the pre-bundle is built from Volt's module graph instead,
+  the way `mix volt.build` builds it: imports resolve through the plugins
+  first, and package modules a plugin compiles, such as the `.svelte` files of
+  a component library, are compiled. Rolldown then bundles the compiled
+  modules into the same multi-entry pre-bundle, so packages and the
+  application share one copy of the runtime. CSS such a module compiles to is
+  added to the page when the module runs. See `Volt.Builder.compile_graph/2`.
+
   Vendor URLs carry a version, `?v=`, that browsers cache them under for
   good. It changes with the module directories, lockfiles and plugins, and
   with the generation of the pre-bundle: a hash over the signature of every
@@ -32,6 +41,9 @@ defmodule Volt.JS.Vendor do
   end
 
   @generation_file "generation"
+  @graph_file "graph"
+  @support_modules {:volt, "ts"}
+  @define %{"process.env.NODE_ENV" => ~s("development")}
 
   defp context_dir(module_dirs, plugins, module_types),
     do: context_dir(browser_signature(module_dirs, plugins, module_types))
@@ -273,8 +285,155 @@ defmodule Volt.JS.Vendor do
         {:ok, %{}}
 
       entries ->
-        run_vendor_bundle(entries, specifiers, module_dirs, plugins, module_types, vendor_map)
+        if graph?(entries, module_dirs, plugins) do
+          run_graph_bundle(entries, specifiers, module_dirs, plugins, module_types, vendor_map)
+        else
+          run_vendor_bundle(entries, specifiers, module_dirs, plugins, module_types, vendor_map)
+        end
     end
+  end
+
+  # A plugin that resolves a package itself, as Svelte does for its runtime,
+  # means the package is not the one Rolldown would find in the module
+  # directories, and the modules that import it may need the plugin to compile
+  # them. The pre-bundle is then built from Volt's module graph, as
+  # `mix volt.build` builds it: plugins resolve imports and compile package
+  # modules, such as `.svelte` files, and Rolldown bundles the compiled code.
+  defp graph?(entries, module_dirs, plugins) do
+    Enum.any?(entries, fn {specifier, _entry} ->
+      plugin_resolved?(specifier, module_dirs, plugins)
+    end)
+  end
+
+  defp plugin_resolved?(specifier, module_dirs, plugins),
+    do: match?({:ok, _path}, plugin_entry(specifier, module_dirs, plugins))
+
+  # A plugin may resolve a package to a file of its own, as Svelte's does for
+  # its runtime, or to a module it loads itself, such as one that re-exports
+  # only the parts of a package the application uses. The build bundles
+  # either; a module the plugin loads stands for the package only when the
+  # specifier names an installed package, so `virtual:` modules stay out.
+  defp plugin_entry(specifier, module_dirs, plugins) do
+    case Volt.PluginRunner.resolve(plugins, specifier, nil) do
+      {:ok, path} ->
+        cond do
+          Path.type(path) == :absolute ->
+            if File.regular?(path), do: {:ok, path}, else: :error
+
+          installed_package?(specifier, module_dirs) and
+              Volt.PluginRunner.load(plugins, path) != nil ->
+            {:ok, path}
+
+          true ->
+            :error
+        end
+
+      _other ->
+        :error
+    end
+  end
+
+  defp installed_package?(specifier, module_dirs) do
+    if NPM.Resolution.PackageResolver.bare?(specifier) do
+      {package_name, _subpath} = split_specifier(specifier)
+      Enum.any?(module_dirs, &File.dir?(Path.join(&1, package_name)))
+    else
+      false
+    end
+  end
+
+  defp run_graph_bundle(entries, specifiers, module_dirs, plugins, module_types, vendor_map) do
+    directory = context_dir(module_dirs, plugins, module_types)
+
+    entries =
+      Enum.map(entries, fn {specifier, entry} ->
+        {specifier, entry_path(specifier, entry, directory)}
+      end)
+
+    paths = entries |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+
+    result =
+      with {:ok, graph} <- compile_graph(paths, module_dirs, plugins, module_types, directory) do
+        Bundle.new()
+        |> Bundle.entries(
+          Enum.map(entries, fn {specifier, path} ->
+            {encode_specifier(specifier), Map.fetch!(graph.entries, path)}
+          end)
+        )
+        |> Bundle.files(graph_files(graph))
+        |> Bundle.outdir(directory)
+        |> vendor_output(module_types)
+        |> Bundle.run()
+      end
+
+    case result do
+      {:ok, _result} ->
+        bundled_specifiers = Enum.map(entries, &elem(&1, 0))
+        File.write!(Path.join(directory, @graph_file), "")
+        write_vendor_cache_metadata(bundled_specifiers, module_dirs, plugins, module_types)
+        {:ok, Map.take(vendor_map, bundled_specifiers)}
+
+      {:error, reason} ->
+        Logger.warning(
+          "[Volt] Pre-bundling through the module graph failed, bundling each package " <>
+            "on its own: #{inspect(reason)}"
+        )
+
+        fallback_bundle_vendors(specifiers, module_dirs, plugins, module_types)
+    end
+  end
+
+  defp entry_path(specifier, %{source: source, import: filename}, directory) do
+    {:ok, path, _dir} = synthetic_prebundle_entry(specifier, filename, source, directory)
+    path
+  end
+
+  defp entry_path(_specifier, %{import: path}, _directory), do: path
+
+  defp compile_graph(paths, module_dirs, plugins, module_types, directory) do
+    Volt.Builder.compile_graph(paths,
+      plugins: plugins,
+      node_modules: List.first(module_dirs),
+      resolve_dirs: Enum.drop(module_dirs, 1),
+      module_types: module_types,
+      mode: "development",
+      define: @define,
+      root: directory
+    )
+  end
+
+  defp graph_context?(directory), do: File.regular?(Path.join(directory, @graph_file))
+
+  # A pre-bundle has no stylesheet, so a module that compiles to CSS as well
+  # as JavaScript, such as a Svelte component, adds its CSS to the page.
+  defp graph_files(%Volt.Builder.Graph{files: files, styles: styles}) do
+    Enum.map(files, fn {label, code} ->
+      case styles do
+        %{^label => css} ->
+          style =
+            Volt.Priv.js!(@support_modules, "client/templates/vendor-style.ts",
+              id: label,
+              css: css
+            )
+
+          {label, code <> "\n" <> style}
+
+        _styles ->
+          {label, code}
+      end
+    end)
+  end
+
+  defp vendor_output(bundle, module_types) do
+    bundle
+    |> Bundle.format(:esm)
+    |> Bundle.transform(define: @define, module_types: module_types)
+    |> Bundle.output(
+      entry_file_names: "[name].js",
+      chunk_file_names: "chunks/[name]-[hash].js",
+      exports: :named,
+      preserve_entry_signatures: :strict
+    )
   end
 
   defp run_vendor_bundle(entries, specifiers, module_dirs, plugins, module_types, vendor_map) do
@@ -286,24 +445,15 @@ defmodule Volt.JS.Vendor do
       |> Bundle.entries(bundle_entries)
       |> Bundle.cwd(project_root(module_dirs))
       |> Bundle.outdir(context_dir(module_dirs, plugins, module_types))
-      |> Bundle.format(:esm)
       |> Bundle.resolve(
         conditions: Volt.JS.Resolution.browser_conditions(),
         modules: module_dirs
       )
-      |> Bundle.transform(
-        define: %{"process.env.NODE_ENV" => ~s("development")},
-        module_types: module_types
-      )
-      |> Bundle.output(
-        entry_file_names: "[name].js",
-        chunk_file_names: "chunks/[name]-[hash].js",
-        exports: :named,
-        preserve_entry_signatures: :strict
-      )
+      |> vendor_output(module_types)
 
     case Bundle.run(bundle) do
       {:ok, _result} ->
+        File.rm(Path.join(context_dir(module_dirs, plugins, module_types), @graph_file))
         write_vendor_cache_metadata(bundled_specifiers, module_dirs, plugins, module_types)
         {:ok, Map.take(vendor_map, bundled_specifiers)}
 
@@ -367,7 +517,7 @@ defmodule Volt.JS.Vendor do
          }}
 
       nil ->
-        case resolve_package_entry(specifier, module_dirs) do
+        case resolve_entry(specifier, module_dirs, plugins) do
           {:ok, entry_path} ->
             {:ok, specifier, %{name: encode_specifier(specifier), import: entry_path}}
 
@@ -389,39 +539,59 @@ defmodule Volt.JS.Vendor do
   end
 
   defp do_bundle_vendor(specifier, module_dirs, output_path, plugins, module_types) do
-    case prebundle_entry(specifier, module_dirs, plugins, module_types) do
-      {:ok, entry_path, project_root} ->
-        bundle_opts =
-          [
-            cwd: project_root,
-            format: :esm,
-            conditions: Volt.JS.Resolution.browser_conditions(),
-            modules: module_dirs,
-            define: %{"process.env.NODE_ENV" => ~s("development")},
-            exports: :named,
-            preserve_entry_signatures: :strict
-          ] ++ if(module_types != %{}, do: [module_types: module_types], else: [])
+    directory = context_dir(module_dirs, plugins, module_types)
+    graph? = graph_context?(directory) or plugin_resolved?(specifier, module_dirs, plugins)
 
-        case OXC.bundle(entry_path, bundle_opts) do
-          {:ok, result} ->
-            write_cache_files!(
-              output_path,
-              extract_code(result),
-              specifier,
-              module_dirs,
-              plugins,
-              module_types
-            )
+    with {:ok, entry_path, project_root} <-
+           prebundle_entry(specifier, module_dirs, plugins, module_types),
+         {:ok, input, opts} <-
+           single_bundle_input(
+             graph?,
+             entry_path,
+             project_root,
+             module_dirs,
+             plugins,
+             module_types
+           ),
+         {:ok, result} <-
+           OXC.bundle(
+             input,
+             [
+               format: :esm,
+               define: @define,
+               module_types: module_types,
+               exports: :named,
+               preserve_entry_signatures: :strict
+             ] ++ opts
+           ) do
+      write_cache_files!(
+        output_path,
+        extract_code(result),
+        specifier,
+        module_dirs,
+        plugins,
+        module_types
+      )
 
-            {:ok, output_path}
-
-          {:error, _} = error ->
-            error
-        end
-
-      :error ->
-        {:error, {:not_found, specifier}}
+      {:ok, output_path}
+    else
+      :error -> {:error, {:not_found, specifier}}
+      {:error, _} = error -> error
     end
+  end
+
+  defp single_bundle_input(true, entry_path, _project_root, module_dirs, plugins, module_types) do
+    directory = context_dir(module_dirs, plugins, module_types)
+
+    with {:ok, graph} <-
+           compile_graph([entry_path], module_dirs, plugins, module_types, directory) do
+      {:ok, graph_files(graph), entry: Map.fetch!(graph.entries, entry_path)}
+    end
+  end
+
+  defp single_bundle_input(false, entry_path, project_root, module_dirs, _plugins, _types) do
+    {:ok, entry_path,
+     cwd: project_root, conditions: Volt.JS.Resolution.browser_conditions(), modules: module_dirs}
   end
 
   defp prebundle_entry(specifier, module_dirs, plugins, module_types) do
@@ -453,7 +623,7 @@ defmodule Volt.JS.Vendor do
             context_dir(module_dirs, plugins, module_types)
           )
         else
-          package_prebundle_entry(specifier, module_dirs)
+          package_prebundle_entry(specifier, module_dirs, plugins)
         end
     end
   end
@@ -466,8 +636,8 @@ defmodule Volt.JS.Vendor do
     {:ok, path, dir}
   end
 
-  defp package_prebundle_entry(specifier, module_dirs) do
-    case resolve_package_entry(specifier, module_dirs) do
+  defp package_prebundle_entry(specifier, module_dirs, plugins) do
+    case resolve_entry(specifier, module_dirs, plugins) do
       {:ok, entry_path} -> {:ok, entry_path, package_project_root(entry_path, module_dirs)}
       :error -> :error
     end
@@ -487,6 +657,14 @@ defmodule Volt.JS.Vendor do
 
   defp extract_code(result) when is_binary(result), do: result
   defp extract_code(%{code: code}), do: code
+
+  # A plugin's resolution wins, as it does in the build.
+  defp resolve_entry(specifier, module_dirs, plugins) do
+    case plugin_entry(specifier, module_dirs, plugins) do
+      {:ok, _path} = ok -> ok
+      :error -> resolve_package_entry(specifier, module_dirs)
+    end
+  end
 
   defp resolve_package_entry(specifier, module_dirs) do
     Enum.find_value(module_dirs, :error, fn module_dir ->
@@ -660,7 +838,7 @@ defmodule Volt.JS.Vendor do
     browser_signature(module_dirs, plugins, module_types)
     |> Map.put(:specifier, specifier)
     |> Map.put(:plugins, Enum.map(plugins, &plugin_signature(&1, specifier)))
-    |> Map.put(:package, package_signature(specifier, module_dirs))
+    |> Map.put(:package, package_signature(specifier, module_dirs, plugins))
   end
 
   defp browser_signature(module_dirs, plugins, module_types) do
@@ -687,13 +865,26 @@ defmodule Volt.JS.Vendor do
     end
   end
 
-  defp package_signature(specifier, module_dirs) do
-    case resolve_package_entry(specifier, module_dirs) do
+  defp package_signature(specifier, module_dirs, plugins) do
+    case resolve_entry(specifier, module_dirs, plugins) do
       {:ok, entry_path} ->
-        {entry_path, file_signature(entry_path), package_json_signature(entry_path)}
+        if File.regular?(entry_path) do
+          {entry_path, file_signature(entry_path), package_json_signature(entry_path)}
+        else
+          # A module a plugin loads changes with what the plugin returns.
+          {entry_path, plugin_module_signature(entry_path, plugins)}
+        end
 
       :error ->
         :error
+    end
+  end
+
+  defp plugin_module_signature(id, plugins) do
+    case Volt.PluginRunner.load(plugins, id) do
+      {:ok, source, _content_type} -> :crypto.hash(:sha256, source)
+      {:ok, source} -> :crypto.hash(:sha256, source)
+      nil -> nil
     end
   end
 
