@@ -17,6 +17,7 @@ defmodule Volt.DevServer.FrameworksTest do
 
       conn = call_dev_server("/assets/App.vue")
       assert conn.status == 200
+      refute conn.resp_body =~ "__volt_updateStyle"
 
       assert [style_url] =
                Regex.run(~r{/assets/App\.vue\?[^"']*type=style[^"']*}, conn.resp_body)
@@ -111,6 +112,21 @@ defmodule Volt.DevServer.FrameworksTest do
 
       assert conn.status == 200
       assert Volt.HMR.StyleGraph.dependents(logo_path) == [svelte_path]
+    end
+
+    test "adds the component's CSS to the page, with asset URLs rewritten" do
+      File.write!(Path.join(@fixture_dir, "src/logo.svg"), "<svg></svg>")
+
+      File.write!(Path.join(@fixture_dir, "src/App.svelte"), """
+      <p class="logo">hi</p>
+      <style>.logo { color: rebeccapurple; background: url('./logo.svg') }</style>
+      """)
+
+      conn = call_dev_server("/assets/App.svelte")
+      assert conn.status == 200
+      assert conn.resp_body =~ ~s(__volt_updateStyle("/assets/App.svelte")
+      assert conn.resp_body =~ ~r/\.logo\.svelte-\w+ \{/
+      refute conn.resp_body =~ "./logo.svg"
     end
 
     test "serves the runtime imports of a component from the pre-bundle" do

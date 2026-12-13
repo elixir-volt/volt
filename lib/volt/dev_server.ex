@@ -558,7 +558,14 @@ defmodule Volt.DevServer do
 
       result = rewrite_dev_css_urls(result, file_path, config)
       mod_url = Volt.URL.join(config.prefix, relative)
+
       code = code_for_request(result, mod_url, content_type, css_import?)
+
+      code =
+        if css_import?,
+          do: code,
+          else: maybe_add_component_style(code, result, module_id, source, mod_url, config)
+
       graph_url = if css_import?, do: URL.append_query(mod_url, "import"), else: mod_url
 
       update_module_graph(
@@ -824,6 +831,33 @@ defmodule Volt.DevServer do
     result.code
     |> maybe_inject_hmr_preamble(mod_url, content_type)
     |> maybe_inject_dev_console_forwarder(content_type)
+  end
+
+  # A component compiler such as Svelte's returns the component's CSS beside
+  # its JavaScript, which the build puts in the stylesheet. In dev the module
+  # adds it to the page itself, unless the plugin serves the file's styles as
+  # embedded style modules, as Vue's does.
+  defp maybe_add_component_style(code, %{css: css}, module_id, source, mod_url, config)
+       when is_binary(css) do
+    if module_id == Volt.Plugin.EmbeddedModule.parent_path(module_id) and
+         not embedded_styles?(module_id, source, config) do
+      IO.iodata_to_binary([
+        support_module!("client/templates/component-style.ts", id: mod_url, css: css),
+        "\n",
+        code
+      ])
+    else
+      code
+    end
+  end
+
+  defp maybe_add_component_style(code, _result, _module_id, _source, _mod_url, _config),
+    do: code
+
+  defp embedded_styles?(path, source, config) do
+    config.plugins
+    |> Volt.PluginRunner.embedded_modules(path, source, mode: :development)
+    |> Enum.any?(&(&1.type == :style))
   end
 
   defp css_import_module(%{code: code, css: nil}, mod_url) do

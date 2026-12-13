@@ -14,6 +14,7 @@
 - The Svelte runtime entry points the compiler imports are part of the dev pre-bundle, so they share one runtime with the packages instead of each being bundled on demand with a copy of their own.
 - A plugin that resolves an installed package to a module it loads itself, such as one that re-exports only the icons an application uses from a library of thousands, is honoured by the dev pre-bundle and the dev server as by the build. The pre-bundle bundled the whole package instead, and the dev server served the module apart from the pre-bundle.
 - An import the dev scan cannot see, such as one in a module a plugin loads, joins the dev pre-bundle built from the module graph when the browser first requests it: the pre-bundle is bundled again and the page reloads, instead of the import being bundled alone with a copy of the Svelte runtime of its own. Such specifiers are kept beside the cache, so later pre-bundles include them from the start. `Volt.JS.Vendor.include_on_demand/2` adds one.
+- In dev, a component's CSS that its plugin returns beside the JavaScript, as Svelte's does, is added to the page by the component's module. It was dropped.
 
 ## 0.24.0 - 2026-12-13
 
