@@ -464,6 +464,7 @@ Framework plugins can also coordinate Volt's dev dependency prebundling. These h
 | --- | --- |
 | `prebundle_alias/1` | Normalize related package entrypoints to one dev prebundle |
 | `prebundle_entry/1` | Generate a source or proxy entry for that dev prebundle |
+| `prebundle_include/0` | Pre-bundle the runtime imports the plugin's compiler adds |
 
 Use `prebundle_alias/1` when several package entrypoints should share one generated dev vendor module:
 
@@ -495,6 +496,14 @@ def prebundle_entry(_specifier), do: nil
 ```
 
 Return `nil` from either hook to let Volt keep the original specifier or generate a normal package prebundle.
+
+Use `prebundle_include/0` for imports that the plugin's compiler adds to the modules it outputs, which Volt cannot see when it scans the sources. Volt pre-bundles them whenever the application uses the plugin, that is when a source file ends in an extension the plugin compiles or the plugin resolves a bare import of the sources, in the same multi-entry pre-bundle as the packages the sources import, so they share one copy of the runtime:
+
+```elixir
+def prebundle_include, do: ["my-framework", "my-framework/internal/client"]
+```
+
+A plugin whose `resolve/2` returns a file for a package specifier, as the Svelte plugin does for its runtime, makes Volt build the dev pre-bundle from its module graph, as the production build does: imports resolve through the plugins first, and package modules a plugin compiles, such as the `.svelte` files of a component library, are compiled in the pre-bundle.
 
 ### Plugin options
 

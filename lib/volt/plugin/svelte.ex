@@ -23,6 +23,19 @@ defmodule Volt.Plugin.Svelte do
   def prebundle_alias("svelte/internal/client"), do: "svelte"
   def prebundle_alias(_specifier), do: nil
 
+  # The compiler imports these from the components it outputs.
+  # `svelte/internal/client` is aliased to `svelte` above.
+  @impl true
+  def prebundle_include do
+    [
+      "svelte",
+      "svelte/internal/disclose-version",
+      "svelte/internal/flags/async",
+      "svelte/internal/flags/legacy",
+      "svelte/internal/flags/tracing"
+    ]
+  end
+
   @impl true
   def prebundle_entry("svelte") do
     {:proxy, "svelte.js",

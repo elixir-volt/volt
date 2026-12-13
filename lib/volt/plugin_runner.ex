@@ -142,6 +142,38 @@ defmodule Volt.PluginRunner do
     end)
   end
 
+  @doc """
+  Return the bare specifiers that the plugins the application uses add to the
+  dev pre-bundle. See `c:Volt.Plugin.prebundle_include/0`.
+
+  A plugin is in use when one of `paths` ends in an extension it compiles, or
+  when it resolves one of the bare `specifiers` the sources import, as the
+  Svelte plugin resolves `svelte`. Modules whose compiled output imports a
+  framework's runtime, such as Svelte's `.svelte.ts` modules, then get its
+  runtime entries however they are compiled.
+  """
+  @spec prebundle_include([module() | {module(), keyword()}], [String.t()], [String.t()]) ::
+          [String.t()]
+  def prebundle_include(plugins, paths, specifiers) do
+    plugins
+    |> plugins()
+    |> Enum.filter(fn plugin ->
+      function_exported?(plugin_module(plugin), :prebundle_include, 0) and
+        (compiles_any?(plugin, paths) or resolves_any?(plugin, specifiers))
+    end)
+    |> Enum.flat_map(&call_optional(&1, :prebundle_include, [], []))
+    |> Enum.uniq()
+  end
+
+  defp compiles_any?(plugin, paths) do
+    extensions = call_optional(plugin, :extensions, [:compile], [])
+    Enum.any?(paths, fn path -> Enum.any?(extensions, &String.ends_with?(path, &1)) end)
+  end
+
+  defp resolves_any?(plugin, specifiers) do
+    Enum.any?(specifiers, &match?({:ok, _id}, call_optional(plugin, :resolve, [&1, nil], nil)))
+  end
+
   @doc "Run render_chunk hooks in sequence."
   @spec render_chunk([module() | {module(), keyword()}], String.t(), map()) :: String.t()
   def render_chunk(plugins, code, chunk_info) do

@@ -179,6 +179,55 @@ defmodule Volt.PluginRunnerTest do
     end
   end
 
+  describe "prebundle_include/3" do
+    defmodule RuntimePlugin do
+      @behaviour Volt.Plugin
+      def name, do: "runtime"
+      def extensions(:compile), do: [".widget", ".widget.ts"]
+      def extensions(_kind), do: []
+      def resolve("widget-runtime" <> _, _importer), do: {:ok, "/runtime/index.js"}
+      def resolve(_specifier, _importer), do: nil
+      def prebundle_include, do: ["widget-runtime", "widget-runtime/internal"]
+    end
+
+    @runtime ["widget-runtime", "widget-runtime/internal"]
+
+    test "returns the specifiers of a plugin that compiles one of the files" do
+      assert Volt.PluginRunner.prebundle_include([RuntimePlugin], ["/src/App.widget"], []) ==
+               @runtime
+
+      assert Volt.PluginRunner.prebundle_include([RuntimePlugin], ["/src/store.widget.ts"], []) ==
+               @runtime
+    end
+
+    test "returns the specifiers of a plugin that resolves one of the imports" do
+      assert Volt.PluginRunner.prebundle_include([RuntimePlugin], ["/src/app.ts"], [
+               "widget-runtime"
+             ]) == @runtime
+    end
+
+    test "returns nothing for an application that does not use the plugin" do
+      assert Volt.PluginRunner.prebundle_include([RuntimePlugin], ["/src/app.ts"], ["react"]) ==
+               []
+    end
+
+    test "Svelte includes its runtime for .svelte files and for imports of svelte" do
+      assert "svelte/internal/disclose-version" in Volt.PluginRunner.prebundle_include(
+               [],
+               ["/src/App.svelte"],
+               []
+             )
+
+      assert "svelte/internal/disclose-version" in Volt.PluginRunner.prebundle_include(
+               [],
+               ["/src/counter.svelte.ts"],
+               ["svelte"]
+             )
+
+      assert Volt.PluginRunner.prebundle_include([], ["/src/app.ts"], ["react"]) == []
+    end
+  end
+
   describe "extensions/2" do
     test "configured built-in plugins replace defaults instead of being dropped" do
       plugins = Volt.PluginRunner.plugins([{Volt.Plugin.Svelte, marker: true}])

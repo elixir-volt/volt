@@ -5,10 +5,12 @@
 ### Added
 
 - `Volt.Builder.compile_graph/2` collects and compiles the module graph of several entries in memory, as the build does, and returns it as virtual files for `OXC.Bundle`.
+- The optional plugin callback `prebundle_include/0` lists bare specifiers to pre-bundle for dev whenever the application uses the plugin (a source file ends in an extension it compiles, or it resolves a bare import of the sources), such as the runtime imports a compiler adds to its output. The Svelte plugin lists `svelte` and its `svelte/internal/*` entry points.
 
 ### Fixed
 
 - The dev server serves packages that ship uncompiled `.svelte` files, as Svelte component libraries do. When a plugin resolves one of the packages itself, as Svelte's does for its runtime, the dev pre-bundle is built from Volt's module graph, as `mix volt.build` builds it: package components are compiled, their CSS is added to the page, and they share one copy of the runtime with the application. Previously the package failed to pre-bundle and the browser got a 404.
+- The Svelte runtime entry points the compiler imports are part of the dev pre-bundle, so they share one runtime with the packages instead of each being bundled on demand with a copy of their own.
 
 ## 0.24.0 - 2026-12-13
 

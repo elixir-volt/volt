@@ -204,7 +204,8 @@ defmodule Volt.JS.Vendor do
         end
       end)
 
-    {:ok, specifiers}
+    specifiers = Enum.uniq(specifiers)
+    {:ok, specifiers ++ Volt.PluginRunner.prebundle_include(plugins, source_files, specifiers)}
   end
 
   defp collect_source_files(dir, exts) do

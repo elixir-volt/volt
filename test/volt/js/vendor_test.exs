@@ -888,6 +888,25 @@ defmodule Volt.JS.VendorTest do
       refute code =~ "<script>"
       assert code =~ "fake-button"
     end
+
+    test "pre-bundles the runtime imports the Svelte compiler adds to app components" do
+      File.rm!(Path.join(@fixture_dir, "src/app.ts"))
+      File.write!(Path.join(@fixture_dir, "src/App.svelte"), "<p>hi</p>\n")
+
+      assert {:ok, vendor_map} =
+               Volt.JS.Vendor.prebundle(
+                 root: Path.join(@fixture_dir, "src"),
+                 node_modules: @node_modules
+               )
+
+      assert Map.has_key?(vendor_map, "svelte")
+      assert Map.has_key?(vendor_map, "svelte/internal/disclose-version")
+      assert Map.has_key?(vendor_map, "svelte/internal/flags/legacy")
+
+      # A flag module changes the runtime the entries share, rather than a copy of its own.
+      legacy = File.read!(vendor_map["svelte/internal/flags/legacy"])
+      assert legacy =~ "./chunks/"
+    end
   end
 
   describe "vendor_url/1" do

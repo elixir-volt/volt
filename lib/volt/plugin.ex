@@ -103,6 +103,24 @@ defmodule Volt.Plugin do
                  imports: [prebundle_import()], exports: [prebundle_export()]}
               | nil
 
+  @doc """
+  Return bare specifiers to pre-bundle for dev whenever the sources contain a
+  file this plugin compiles (one with an extension from `extensions(:compile)`).
+
+  Use this for the imports a compiler adds to its output, such as a framework's
+  runtime, which the scan of the sources cannot see. They then belong to the
+  same pre-bundle as the packages the sources import, and share its chunks, so
+  the browser loads one copy of the runtime. An entry of the pre-bundle runs
+  only when a module imports it.
+
+  Volt adds them when the application uses the plugin: a source file ends in an
+  extension the plugin compiles, or the plugin resolves a bare import of the
+  sources, as the Svelte plugin resolves `svelte`.
+
+  This is Volt-specific; it plays the part of Vite's `optimizeDeps.include`.
+  """
+  @callback prebundle_include() :: [String.t()]
+
   @doc "Transform a final output chunk before writing."
   @callback render_chunk(code :: String.t(), chunk_info :: map()) :: {:ok, String.t()} | nil
 
@@ -118,5 +136,6 @@ defmodule Volt.Plugin do
                       define: 1,
                       prebundle_alias: 1,
                       prebundle_entry: 1,
+                      prebundle_include: 0,
                       render_chunk: 2
 end
