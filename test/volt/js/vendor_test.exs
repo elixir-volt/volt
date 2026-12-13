@@ -770,6 +770,16 @@ defmodule Volt.JS.VendorTest do
     )
   end
 
+  test "leaves on-demand bundling alone for a pre-bundle bundled from the packages on disk" do
+    assert {:ok, _vendor_map} =
+             Volt.JS.Vendor.prebundle(
+               root: Path.join(@fixture_dir, "src"),
+               node_modules: @node_modules
+             )
+
+    assert :skip = Volt.JS.Vendor.include_on_demand("fake-lib", node_modules: @node_modules)
+  end
+
   describe "packages that ship Svelte components" do
     setup do
       package = Path.join(@node_modules, "fake-svelte-ui")
@@ -867,6 +877,20 @@ defmodule Volt.JS.VendorTest do
       assert root =~ "function Root"
       [runtime_chunk] = Regex.run(~r{\./chunks/[\w-]+\.js}, File.read!(vendor_map["svelte"]))
       assert root =~ runtime_chunk
+    end
+
+    test "adds a specifier requested on demand to later pre-bundles" do
+      File.write!(Path.join(@fixture_dir, "src/app.ts"), "import { mount } from 'svelte'\n")
+      opts = [root: Path.join(@fixture_dir, "src"), node_modules: @node_modules]
+
+      assert {:ok, vendor_map} = Volt.JS.Vendor.prebundle(opts)
+      refute Map.has_key?(vendor_map, "fake-svelte-ui")
+
+      assert :ok = Volt.JS.Vendor.include_on_demand("fake-svelte-ui", node_modules: @node_modules)
+      assert {:ok, vendor_map} = Volt.JS.Vendor.prebundle(opts)
+
+      [runtime_chunk] = Regex.run(~r{\./chunks/[\w-]+\.js}, File.read!(vendor_map["svelte"]))
+      assert File.read!(vendor_map["fake-svelte-ui"]) =~ runtime_chunk
     end
 
     test "bundles a component of the package on demand in the same way" do

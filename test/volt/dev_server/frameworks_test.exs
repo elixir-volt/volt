@@ -186,6 +186,21 @@ defmodule Volt.DevServer.FrameworksTest do
       def load(_id), do: nil
     end
 
+    defmodule WidgetsPlugin do
+      @behaviour Volt.Plugin
+
+      @impl true
+      def name, do: "widgets"
+
+      @impl true
+      def resolve("virtual:widgets", _importer), do: {:ok, "virtual:widgets"}
+      def resolve(_specifier, _importer), do: nil
+
+      @impl true
+      def load("virtual:widgets"), do: {:ok, "export { Button } from 'fake-svelte-ui';\n"}
+      def load(_id), do: nil
+    end
+
     defmodule RunesModulePlugin do
       @behaviour Volt.Plugin
 
@@ -245,6 +260,21 @@ defmodule Volt.DevServer.FrameworksTest do
       assert runtime_copies(bodies) == 1
     end
 
+    test "with a package only a plugin-loaded module imports" do
+      write_svelte_ui_package!()
+
+      File.write!(Path.join(@fixture_dir, "src/main.js"), """
+      import { mount } from 'svelte'
+      import { Button } from 'virtual:widgets'
+      mount(Button, { target: document.body, props: { label: 'hi' } })
+      """)
+
+      bodies = crawl("/assets/main.js", plugins: [WidgetsPlugin])
+
+      assert Enum.any?(Map.values(bodies), &(&1 =~ "fake-button"))
+      assert runtime_copies(bodies) == 1
+    end
+
     test "with runes modules and no .svelte files" do
       File.write!(
         Path.join(@fixture_dir, "src/counter.svelte.ts"),
@@ -272,6 +302,26 @@ defmodule Volt.DevServer.FrameworksTest do
 
       assert runtime_copies(crawl("/assets/main.ts", opts)) == 1
     end
+  end
+
+  defp write_svelte_ui_package! do
+    package = Path.join(@fixture_dir, "node_modules/fake-svelte-ui")
+    File.mkdir_p!(package)
+
+    File.write!(
+      Path.join(package, "package.json"),
+      ~s({"name":"fake-svelte-ui","type":"module","exports":{".":"./index.js"}})
+    )
+
+    File.write!(
+      Path.join(package, "index.js"),
+      "export { default as Button } from './Button.svelte';\n"
+    )
+
+    File.write!(Path.join(package, "Button.svelte"), """
+    <script>let { label } = $props()</script>
+    <button class="fake-button">{label}</button>
+    """)
   end
 
   # Walks the module graph a browser would load from `entry`, as the dev server

@@ -42,6 +42,7 @@ defmodule Volt.JS.Vendor do
 
   @generation_file "generation"
   @graph_file "graph"
+  @on_demand_file "on-demand"
   @support_modules {:volt, "ts"}
   @define %{"process.env.NODE_ENV" => ~s("development")}
 
@@ -77,12 +78,54 @@ defmodule Volt.JS.Vendor do
 
     with {:ok, specifiers} <- scan_bare_imports(root, plugins),
          :ok <- ensure_cache_dir(module_dirs, plugins, module_types) do
+      on_demand = read_on_demand(context_dir(module_dirs, plugins, module_types))
+
       specifiers =
         specifiers
         |> Enum.map(&Volt.PluginRunner.prebundle_alias(plugins, &1))
+        |> Kernel.++(on_demand)
         |> Enum.uniq()
 
       prebundle_vendors(specifiers, module_dirs, force, plugins, module_types)
+    end
+  end
+
+  @doc """
+  Add a specifier the scan did not find to the pre-bundle built from the
+  module graph, so the next `prebundle/1` bundles it with the others.
+
+  A module that imports the Svelte runtime, bundled by itself, carries a copy
+  of the runtime of its own. Imports the scan cannot see, such as those of a
+  module a plugin loads, are first requested by the browser, and are then
+  added to the multi-entry pre-bundle instead. They are kept beside the cache,
+  so later pre-bundles include them from the start.
+
+  Returns `:skip` when the pre-bundle is bundled from the packages on disk,
+  where a package bundled on demand shares nothing with the others.
+  """
+  @spec include_on_demand(String.t(), keyword()) :: :ok | :skip
+  def include_on_demand(specifier, opts) do
+    {plugins, resolve_dirs, module_types} = normalize_on_demand_opts(opts)
+    module_dirs = module_dirs(Keyword.get(opts, :node_modules), resolve_dirs)
+    directory = context_dir(module_dirs, plugins, module_types)
+    specifier = Volt.PluginRunner.prebundle_alias(plugins, specifier)
+
+    if graph_context?(directory) or plugin_resolved?(specifier, module_dirs, plugins) do
+      File.mkdir_p!(directory)
+
+      specifiers = Enum.sort(Enum.uniq([specifier | read_on_demand(directory)]))
+
+      File.write!(Path.join(directory, @on_demand_file), Enum.join(specifiers, "\n"))
+      :ok
+    else
+      :skip
+    end
+  end
+
+  defp read_on_demand(directory) do
+    case File.read(Path.join(directory, @on_demand_file)) do
+      {:ok, contents} -> String.split(contents, "\n", trim: true)
+      {:error, _reason} -> []
     end
   end
 
