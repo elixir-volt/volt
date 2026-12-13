@@ -10,7 +10,9 @@
 ### Fixed
 
 - The dev server serves packages that ship uncompiled `.svelte` files, as Svelte component libraries do. When a plugin resolves one of the packages itself, as Svelte's does for its runtime, the dev pre-bundle is built from Volt's module graph, as `mix volt.build` builds it: package components are compiled, their CSS is added to the page, and they share one copy of the runtime with the application. Previously the package failed to pre-bundle and the browser got a 404.
+- The dev server rewrites a bare import that a plugin resolves to a file outside the asset root, such as `svelte/internal/client` in a compiled component, to its pre-bundled module. It reached the browser unrewritten.
 - The Svelte runtime entry points the compiler imports are part of the dev pre-bundle, so they share one runtime with the packages instead of each being bundled on demand with a copy of their own.
+- A plugin that resolves an installed package to a module it loads itself, such as one that re-exports only the icons an application uses from a library of thousands, is honoured by the dev pre-bundle and the dev server as by the build. The pre-bundle bundled the whole package instead, and the dev server served the module apart from the pre-bundle.
 
 ## 0.24.0 - 2026-12-13
 

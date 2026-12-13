@@ -849,7 +849,7 @@ defmodule Volt.DevServer do
 
     case Volt.PluginRunner.resolve(config.plugins, path_specifier, importer) do
       {:ok, resolved} ->
-        rewrite_plugin_resolved(resolved, query, config)
+        rewrite_plugin_resolved(path_specifier, resolved, query, config)
 
       :skip ->
         :keep
@@ -883,14 +883,31 @@ defmodule Volt.DevServer do
     end
   end
 
-  defp rewrite_plugin_resolved(resolved, query, config) do
+  defp rewrite_plugin_resolved(specifier, resolved, query, config) do
     {resolved_path, resolved_query} = URL.split_query(resolved)
     query = join_queries(resolved_query, query)
 
-    if Path.type(resolved_path) == :absolute do
-      rewrite_root_path(resolved_path, query, config)
-    else
-      {:rewrite, virtual_url(resolved_path, query)}
+    cond do
+      # A package a plugin stands in for with a module of its own, such as one
+      # that re-exports only the icons the application uses, is pre-bundled
+      # from that module, as the build bundles it.
+      Path.type(resolved_path) != :absolute and
+          Volt.JS.Vendor.package?(specifier, vendor_opts(config)) ->
+        rewrite_bare(URL.append_query(specifier, query), config)
+
+      Path.type(resolved_path) != :absolute ->
+        {:rewrite, virtual_url(resolved_path, query)}
+
+      Volt.Path.inside?(resolved_path, config.root) ->
+        rewrite_root_path(resolved_path, query, config)
+
+      # A package a plugin provides, such as Svelte's runtime, is served from
+      # the pre-bundle, which resolves the import through the same plugin.
+      NPM.Resolution.PackageResolver.bare?(specifier) ->
+        rewrite_bare(URL.append_query(specifier, query), config)
+
+      true ->
+        :keep
     end
   end
 

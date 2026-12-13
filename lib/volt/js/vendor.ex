@@ -334,6 +334,18 @@ defmodule Volt.JS.Vendor do
     end
   end
 
+  @doc """
+  Return whether `specifier` names a package installed in the module
+  directories of `opts`, `:node_modules` and `:resolve_dirs`.
+  """
+  @spec package?(String.t(), keyword()) :: boolean()
+  def package?(specifier, opts) do
+    installed_package?(
+      specifier,
+      module_dirs(Keyword.get(opts, :node_modules), Keyword.get(opts, :resolve_dirs, []))
+    )
+  end
+
   defp installed_package?(specifier, module_dirs) do
     if NPM.Resolution.PackageResolver.bare?(specifier) do
       {package_name, _subpath} = split_specifier(specifier)
