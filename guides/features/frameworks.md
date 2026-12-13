@@ -127,6 +127,10 @@ config :volt, :lint, plugins: ["typescript"]
 }
 ```
 
+Volt compiles with the Svelte version its plugin pins, and the dev server and the build both serve that version's runtime, whichever `svelte` your `node_modules` has.
+
+Component libraries that ship uncompiled `.svelte` files, such as `@lucide/svelte`, work in dev as in the build: the dev server pre-bundles them with their components compiled, sharing one runtime with your application.
+
 ### Entry Point
 
 ```javascript

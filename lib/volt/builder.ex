@@ -277,6 +277,55 @@ defmodule Volt.Builder do
     end
   end
 
+  @doc """
+  Collect and compile the module graph of several JavaScript entries in memory,
+  without bundling it.
+
+  Modules are resolved and compiled as `build/1` resolves and compiles them,
+  package modules included: plugins resolve imports first, and a module a plugin
+  compiles, such as a `.svelte` file in a package, is compiled. The result is a
+  `Volt.Builder.Graph` whose files `OXC.Bundle` can bundle as they are.
+
+  Accepts the graph and compiler options of `build/1`: `:plugins`, `:aliases`,
+  `:node_modules`, `:resolve_dirs`, `:loaders`, `:define`, `:mode`, `:target`
+  and `:import_source`, and `:root`, the directory labels of modules outside
+  `node_modules` are relative to (default: the directory of the first entry).
+  """
+  @spec compile_graph([Path.t()], keyword()) :: {:ok, Volt.Builder.Graph.t()} | {:error, term()}
+  def compile_graph([first_entry | _] = entries, opts) do
+    root = Keyword.get_lazy(opts, :root, fn -> Path.dirname(first_entry) end)
+    {ctx, _build_ctx} = build_contexts(entries, Keyword.merge(opts, outdir: nil, root: root))
+
+    with {:ok, modules, _dep_map, workers, specifier_labels, path_labels} <-
+           Collector.collect_entries(entries, root, ctx),
+         :ok <- ensure_in_memory_workers_supported(workers),
+         {:ok, compiled} <- compile_modules(modules, ctx) do
+      compiled = Enum.reverse(compiled)
+
+      styles =
+        for {label, _js, {_source, css}, _assets, _artifacts} <- compiled,
+            into: %{},
+            do: {label, css}
+
+      %Volt.Builder.Compiled{scripts: scripts} =
+        rewrite_nonlocal_labels(
+          %Volt.Builder.Compiled{
+            scripts:
+              Enum.map(compiled, fn {label, js, _css, _assets, _artifacts} -> {label, js} end)
+          },
+          specifier_labels,
+          path_labels
+        )
+
+      {:ok,
+       %Volt.Builder.Graph{
+         entries: Map.take(path_labels, entries),
+         files: scripts ++ Volt.Builder.PackageManifests.files(modules),
+         styles: styles
+       }}
+    end
+  end
+
   defp ensure_in_memory_workers_supported(workers) when map_size(workers) == 0, do: :ok
 
   defp ensure_in_memory_workers_supported(workers),

@@ -38,6 +38,7 @@ defmodule Volt.DevServer do
 
   alias Plug.Conn
   alias Volt.{Config, Paths, URL}
+  alias Volt.JS.Vendor
 
   @support_modules {:volt, "ts"}
   @runtime_rewrites %{"../hmr" => "/@volt/client.js"}
@@ -327,7 +328,7 @@ defmodule Volt.DevServer do
   end
 
   defp do_call(%Conn{request_path: "/@volt/virtual/" <> encoded_id} = conn, config) do
-    id = Volt.JS.Vendor.decode_specifier(encoded_id)
+    id = Vendor.decode_specifier(encoded_id)
     serve_virtual(conn, id, config)
   end
 
@@ -342,7 +343,7 @@ defmodule Volt.DevServer do
 
   defp do_call(%Conn{request_path: "/@vendor/" <> specifier_js} = conn, config) do
     conn = Conn.fetch_query_params(conn)
-    specifier = specifier_js |> String.trim_trailing(".js") |> Volt.JS.Vendor.decode_specifier()
+    specifier = specifier_js |> String.trim_trailing(".js") |> Vendor.decode_specifier()
 
     case serve_vendor(specifier, config, conn.query_params["v"]) do
       {:ok, code} ->
@@ -557,7 +558,14 @@ defmodule Volt.DevServer do
 
       result = rewrite_dev_css_urls(result, file_path, config)
       mod_url = Volt.URL.join(config.prefix, relative)
+
       code = code_for_request(result, mod_url, content_type, css_import?)
+
+      code =
+        if css_import?,
+          do: code,
+          else: maybe_add_component_style(code, result, module_id, source, mod_url, config)
+
       graph_url = if css_import?, do: URL.append_query(mod_url, "import"), else: mod_url
 
       update_module_graph(
@@ -825,6 +833,33 @@ defmodule Volt.DevServer do
     |> maybe_inject_dev_console_forwarder(content_type)
   end
 
+  # A component compiler such as Svelte's returns the component's CSS beside
+  # its JavaScript, which the build puts in the stylesheet. In dev the module
+  # adds it to the page itself, unless the plugin serves the file's styles as
+  # embedded style modules, as Vue's does.
+  defp maybe_add_component_style(code, %{css: css}, module_id, source, mod_url, config)
+       when is_binary(css) do
+    if module_id == Volt.Plugin.EmbeddedModule.parent_path(module_id) and
+         not embedded_styles?(module_id, source, config) do
+      IO.iodata_to_binary([
+        support_module!("client/templates/component-style.ts", id: mod_url, css: css),
+        "\n",
+        code
+      ])
+    else
+      code
+    end
+  end
+
+  defp maybe_add_component_style(code, _result, _module_id, _source, _mod_url, _config),
+    do: code
+
+  defp embedded_styles?(path, source, config) do
+    config.plugins
+    |> Volt.PluginRunner.embedded_modules(path, source, mode: :development)
+    |> Enum.any?(&(&1.type == :style))
+  end
+
   defp css_import_module(%{code: code, css: nil}, mod_url) do
     css_update_module(mod_url, code, "")
   end
@@ -849,7 +884,7 @@ defmodule Volt.DevServer do
 
     case Volt.PluginRunner.resolve(config.plugins, path_specifier, importer) do
       {:ok, resolved} ->
-        rewrite_plugin_resolved(resolved, query, config)
+        rewrite_plugin_resolved(path_specifier, resolved, query, config)
 
       :skip ->
         :keep
@@ -883,14 +918,31 @@ defmodule Volt.DevServer do
     end
   end
 
-  defp rewrite_plugin_resolved(resolved, query, config) do
+  defp rewrite_plugin_resolved(specifier, resolved, query, config) do
     {resolved_path, resolved_query} = URL.split_query(resolved)
     query = join_queries(resolved_query, query)
 
-    if Path.type(resolved_path) == :absolute do
-      rewrite_root_path(resolved_path, query, config)
-    else
-      {:rewrite, virtual_url(resolved_path, query)}
+    cond do
+      # A package a plugin stands in for with a module of its own, such as one
+      # that re-exports only the icons the application uses, is pre-bundled
+      # from that module, as the build bundles it.
+      Path.type(resolved_path) != :absolute and
+          Vendor.package?(specifier, vendor_opts(config)) ->
+        rewrite_bare(URL.append_query(specifier, query), config)
+
+      Path.type(resolved_path) != :absolute ->
+        {:rewrite, virtual_url(resolved_path, query)}
+
+      Volt.Path.inside?(resolved_path, config.root) ->
+        rewrite_root_path(resolved_path, query, config)
+
+      # A package a plugin provides, such as Svelte's runtime, is served from
+      # the pre-bundle, which resolves the import through the same plugin.
+      NPM.Resolution.PackageResolver.bare?(specifier) ->
+        rewrite_bare(URL.append_query(specifier, query), config)
+
+      true ->
+        :keep
     end
   end
 
@@ -929,7 +981,7 @@ defmodule Volt.DevServer do
   defp rewrite_bare(specifier, config) do
     specifier = Volt.PluginRunner.prebundle_alias(config.plugins, specifier)
 
-    {:rewrite, Volt.JS.Vendor.vendor_url(specifier, vendor_opts(config))}
+    {:rewrite, Vendor.vendor_url(specifier, vendor_opts(config))}
   end
 
   defp dev_url_for(prefix, relative, resolved, query) do
@@ -944,7 +996,7 @@ defmodule Volt.DevServer do
   end
 
   defp virtual_url(id, query \\ "") do
-    "/@volt/virtual/#{Volt.JS.Vendor.encode_specifier(id)}"
+    "/@volt/virtual/#{Vendor.encode_specifier(id)}"
     |> URL.append_query(query)
   end
 
@@ -978,18 +1030,18 @@ defmodule Volt.DevServer do
   # ── Vendor pre-bundling ───────────────────────────────────────────
 
   defp prebundle_vendor(opts, true),
-    do: Volt.Dev.Prebundled.ensure(opts, fn -> Volt.JS.Vendor.prebundle(opts) end)
+    do: Volt.Dev.Prebundled.ensure(opts, fn -> Vendor.prebundle(opts) end)
 
-  defp prebundle_vendor(opts, false), do: Volt.JS.Vendor.prebundle(opts)
+  defp prebundle_vendor(opts, false), do: Vendor.prebundle(opts)
 
-  defp vendor_hash(config), do: Volt.JS.Vendor.browser_hash(vendor_opts(config))
+  defp vendor_hash(config), do: Vendor.browser_hash(vendor_opts(config))
 
   defp serve_vendor(specifier, config, browser_hash) do
     vendor_opts = vendor_opts(config)
 
-    if Volt.JS.Vendor.current_browser_hash?(browser_hash, vendor_opts) do
-      with {:ok, code} <- read_or_bundle_vendor(specifier, config, vendor_opts) do
-        {:ok, version_vendor_imports(code, Volt.JS.Vendor.browser_hash(vendor_opts))}
+    if Vendor.current_browser_hash?(browser_hash, vendor_opts) do
+      with {:ok, code} <- read_or_bundle_vendor(specifier, config, vendor_opts, browser_hash) do
+        {:ok, version_vendor_imports(code, Vendor.browser_hash(vendor_opts))}
       end
     else
       {:error, :outdated}
@@ -1010,13 +1062,36 @@ defmodule Volt.DevServer do
     end
   end
 
-  defp read_or_bundle_vendor(specifier, config, vendor_opts) do
-    case Volt.JS.Vendor.read(specifier, vendor_opts) do
-      {:ok, _} = ok ->
-        ok
+  defp read_or_bundle_vendor(specifier, config, vendor_opts, browser_hash) do
+    with {:error, :not_found} <- Vendor.read(specifier, vendor_opts),
+         {:error, :not_found} <- prebundle_on_demand(specifier, config, vendor_opts, browser_hash) do
+      Vendor.bundle_on_demand(specifier, config.node_modules, vendor_opts)
+    end
+  end
 
-      {:error, :not_found} ->
-        Volt.JS.Vendor.bundle_on_demand(specifier, config.node_modules, vendor_opts)
+  # An import the scan did not see joins the multi-entry pre-bundle, which is
+  # bundled again, rather than being bundled alone with a runtime of its own.
+  # The modules the page loaded so far import the previous pre-bundle, so the
+  # page loads again, from the start.
+  defp prebundle_on_demand(specifier, config, vendor_opts, browser_hash) do
+    with :ok <- Vendor.include_on_demand(specifier, vendor_opts),
+         prebundle_opts = Keyword.put(vendor_opts, :root, config.root),
+         :ok <-
+           Volt.Dev.Prebundled.refresh(prebundle_opts, fn ->
+             Vendor.prebundle(prebundle_opts)
+           end),
+         {:ok, _code} = ok <- Vendor.read(specifier, vendor_opts) do
+      if Vendor.current_browser_hash?(browser_hash, vendor_opts) do
+        ok
+      else
+        Volt.HMR.broadcast(:update, %{path: specifier, changes: [:vendor]},
+          session: config.session
+        )
+
+        {:error, :outdated}
+      end
+    else
+      _not_bundled -> {:error, :not_found}
     end
   end
 

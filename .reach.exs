@@ -45,6 +45,7 @@ model = [
   "Volt.Builder.BuildContext",
   "Volt.Builder.Asset",
   "Volt.Builder.Bundle",
+  "Volt.Builder.Graph",
   "Volt.Builder.Collector.State",
   "Volt.Builder.Context",
   "Volt.Builder.Compiled",
