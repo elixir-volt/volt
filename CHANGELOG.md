@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `Volt.Builder.compile_graph/2` collects and compiles the module graph of several entries in memory, as the build does, and returns it as virtual files for `OXC.Bundle`.
+
 ## 0.24.0 - 2026-12-13
 
 ### Breaking changes

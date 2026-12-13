@@ -21,15 +21,43 @@ defmodule Volt.Builder.Collector do
       path_labels: %{entry_path => label}
     }
 
-    case do_collect(entry_path, label, state) do
-      {:ok, state} ->
-        {:ok, Enum.reverse(state.files), state.dep_map, state.workers, state.specifier_labels,
-         state.path_labels}
-
-      {:error, _} = error ->
-        error
-    end
+    entry_path |> do_collect(label, state) |> collected()
   end
+
+  @doc """
+  Walk the dependency graph from several entry files in one graph.
+
+  A module reached from more than one entry is collected once and has one
+  label. Labels of modules outside `node_modules` are relative to `root`.
+  Returns `{:ok, modules, dep_map, workers, specifier_labels, path_labels}`
+  as `collect/2` does.
+  """
+  def collect_entries(entry_paths, root, ctx) do
+    state = %Volt.Builder.Collector.State{ctx: ctx, root: root}
+
+    result =
+      Enum.reduce_while(entry_paths, {:ok, state}, fn entry_path, {:ok, state} ->
+        {label, state} =
+          case state.path_labels do
+            %{^entry_path => label} -> {label, state}
+            _labels -> unique_label(entry_path, entry_path, state)
+          end
+
+        case do_collect(entry_path, label, state) do
+          {:ok, state} -> {:cont, {:ok, state}}
+          {:error, _} = error -> {:halt, error}
+        end
+      end)
+
+    collected(result)
+  end
+
+  defp collected({:ok, state}) do
+    {:ok, Enum.reverse(state.files), state.dep_map, state.workers, state.specifier_labels,
+     state.path_labels}
+  end
+
+  defp collected({:error, _} = error), do: error
 
   defp do_collect(abs_path, label, state) do
     path = module_path(abs_path)
